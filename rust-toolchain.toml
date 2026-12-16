@@ -1,0 +1,5 @@
+# Keep Linux builds compatible with the ashpd version in Cargo.lock.
+[toolchain]
+channel = "1.92.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
