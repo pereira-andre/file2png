@@ -77,7 +77,7 @@ pub fn parse_payload(plaintext: &[u8], outdir: &Path) -> Result<Vec<PathBuf>> {
     }
 }
 
-fn sanitize_filename(name: &str) -> String {
+pub(crate) fn sanitize_filename(name: &str) -> String {
     let name = name.rsplit(&['/', '\\']).next().unwrap_or("restored.bin");
     let name = name.trim_matches(['.', ' ']);
     let name = if name.is_empty() {
@@ -92,6 +92,39 @@ fn sanitize_filename(name: &str) -> String {
         })
         .take(MAX_NAME_LEN)
         .collect()
+}
+
+// Always publish a verified file atomically and never replace the user's data.
+// The filesystem also resolves collisions on case-insensitive volumes.
+pub(crate) fn publish_output(mut tmp: NamedTempFile, path: &Path) -> Result<PathBuf> {
+    let stem = path
+        .file_stem()
+        .and_then(|v| v.to_str())
+        .unwrap_or("restored");
+    let ext = path
+        .extension()
+        .and_then(|v| v.to_str())
+        .map(|v| format!(".{v}"))
+        .unwrap_or_default();
+    for index in 1..=MAX_FILES {
+        let target = if index == 1 {
+            path.to_owned()
+        } else {
+            path.with_file_name(format!("{stem} ({index}){ext}"))
+        };
+        match tmp.persist_noclobber(&target) {
+            Ok(_) => return Ok(target),
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => tmp = e.file,
+            Err(e) => return Err(e.error.into()),
+        }
+    }
+    anyhow::bail!("Too many output files with the same name")
+}
+
+fn write_verified(path: &Path, content: &[u8]) -> Result<PathBuf> {
+    let mut tmp = NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    tmp.write_all(content)?;
+    publish_output(tmp, path)
 }
 
 fn parse_single(data: &[u8], outdir: &Path) -> Result<Vec<PathBuf>> {
@@ -121,7 +154,7 @@ fn parse_single(data: &[u8], outdir: &Path) -> Result<Vec<PathBuf>> {
     fs::create_dir_all(outdir)?;
     let mut path = outdir.to_path_buf();
     path.push(name);
-    fs::write(&path, content)?;
+    let path = write_verified(&path, content)?;
     Ok(vec![path])
 }
 
@@ -165,7 +198,7 @@ fn parse_multi(data: &[u8], outdir: &Path) -> Result<Vec<PathBuf>> {
         }
         let mut path = outdir.to_path_buf();
         path.push(name);
-        fs::write(&path, content)?;
+        let path = write_verified(&path, content)?;
         outputs.push(path);
     }
     Ok(outputs)
@@ -328,7 +361,8 @@ fn parse_single_stream<R: Read>(mut reader: R, outdir: &Path) -> Result<Vec<Path
     fs::create_dir_all(outdir)?;
     let mut path = outdir.to_path_buf();
     path.push(sanitize_filename(&String::from_utf8_lossy(&name_bytes)));
-    let mut out = BufWriter::new(File::create(&path)?);
+    let mut tmp = NamedTempFile::new_in(outdir)?;
+    let mut out = BufWriter::new(tmp.as_file_mut());
     let mut hasher = Sha256::new();
     let mut remaining = size;
     let mut buf = vec![0u8; BUF_SIZE];
@@ -344,7 +378,8 @@ fn parse_single_stream<R: Read>(mut reader: R, outdir: &Path) -> Result<Vec<Path
     if sha_real.as_slice() != sha_buf {
         anyhow::bail!("SHA mismatch no payload single.");
     }
-    Ok(vec![path])
+    drop(out);
+    Ok(vec![publish_output(tmp, &path)?])
 }
 
 fn parse_multi_stream<R: Read>(mut reader: R, outdir: &Path) -> Result<Vec<PathBuf>> {
@@ -378,7 +413,8 @@ fn parse_multi_stream<R: Read>(mut reader: R, outdir: &Path) -> Result<Vec<PathB
 
         let mut path = outdir.to_path_buf();
         path.push(sanitize_filename(&String::from_utf8_lossy(&name_bytes)));
-        let mut out = BufWriter::new(File::create(&path)?);
+        let mut tmp = NamedTempFile::new_in(outdir)?;
+        let mut out = BufWriter::new(tmp.as_file_mut());
         let mut hasher = Sha256::new();
         let mut remaining = size;
         let mut buf = vec![0u8; BUF_SIZE];
@@ -394,7 +430,8 @@ fn parse_multi_stream<R: Read>(mut reader: R, outdir: &Path) -> Result<Vec<PathB
         if sha_real.as_slice() != sha_buf {
             anyhow::bail!("SHA mismatch num ficheiro multi.");
         }
-        outputs.push(path);
+        drop(out);
+        outputs.push(publish_output(tmp, &path)?);
     }
     Ok(outputs)
 }

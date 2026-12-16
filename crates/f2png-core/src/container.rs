@@ -636,9 +636,10 @@ pub fn unwrap_container_png_to_dir(
         .next()
         .unwrap_or("restored.bin");
     let mut out_path = outdir.to_path_buf();
-    out_path.push(out_name);
+    out_path.push(crate::payload::sanitize_filename(out_name));
 
-    let mut out = BufWriter::new(File::create(&out_path)?);
+    let mut tmp = tempfile::NamedTempFile::new_in(outdir)?;
+    let mut out = BufWriter::new(tmp.as_file_mut());
     let mut progress_adapter = cb.map(|cb| {
         let cb = Arc::clone(cb);
         move |processed: u64, total: u64, elapsed: f64, speed_mib_s: f64, phase: ProgressPhase| {
@@ -669,6 +670,9 @@ pub fn unwrap_container_png_to_dir(
             .map(|f| f as &mut dyn FnMut(u64, u64, f64, f64, ProgressPhase)),
     )?;
 
+    out.flush()?;
+    drop(out);
+    let out_path = crate::payload::publish_output(tmp, &out_path)?;
     if let Some(cb) = cb {
         cb(ProgressUpdate {
             phase: ProgressPhase::Save,
@@ -889,7 +893,12 @@ pub fn join_container_png_parts_to_file(
     let total_plain: u64 = infos.iter().map(|i| i.plain_len).sum();
     let start = Instant::now();
     let cb = progress.as_ref().map(Arc::clone);
-    let mut out = BufWriter::new(File::create(outfile)?);
+    let dir = outfile
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    let mut out = BufWriter::new(tmp.as_file_mut());
     let mut processed_base = 0u64;
 
     for info in infos {
@@ -937,5 +946,7 @@ pub fn join_container_png_parts_to_file(
         processed_base = processed_base.saturating_add(hdr.plain_len);
     }
     out.flush()?;
+    drop(out);
+    tmp.persist_noclobber(outfile).map_err(|e| e.error)?;
     Ok(())
 }

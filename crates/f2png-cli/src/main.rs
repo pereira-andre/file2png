@@ -647,12 +647,12 @@ fn main() -> Result<()> {
                     fmt_size(total_bytes)
                 );
                 for (idx, video) in videos.iter().enumerate() {
-                    let outfile = output_path_for_video(&video, Some(&outdir));
+                    let outfile = output_path_for_video(video, Some(&outdir));
                     let remaining = total_files.saturating_sub(idx + 1);
                     let done = idx + 1;
                     let pct = (done as f64) / (total_files as f64) * 100.0;
                     let t0 = Instant::now();
-                    container_embed_video(&ffmpeg, &video, &outfile, password.as_deref())?;
+                    container_embed_video(&ffmpeg, video, &outfile, password.as_deref())?;
                     let dt = t0.elapsed().as_secs_f64();
                     println!(
                         "[OK] {:?} -> {:?} | tempo {:.2}s | progresso {}/{} ({:.1}%) | faltam {}",

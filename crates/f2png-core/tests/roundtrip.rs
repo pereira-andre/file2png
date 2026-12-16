@@ -172,3 +172,55 @@ fn container_wrap_unwrap_encrypted() {
         std::fs::read(&infile).unwrap()
     );
 }
+
+#[test]
+fn same_basename_preserves_both_files_and_existing_destination() {
+    let dir = tempdir().unwrap();
+    let p = dir.path();
+    let cover = p.join("cover.png");
+    make_cover(&cover);
+    let mut files = vec![];
+    for d in ["one", "two"] {
+        std::fs::create_dir(p.join(d)).unwrap();
+        let src = p.join(d).join("log.txt");
+        std::fs::write(&src, d).unwrap();
+        files.push(src);
+    }
+    let out = p.join("out");
+    std::fs::create_dir(&out).unwrap();
+    std::fs::write(out.join("log.txt"), "existing").unwrap();
+    let stego = p.join("stego.png");
+    let opts = EncryptOptions {
+        password: None,
+        bpc: 2,
+        allow_upscale: false,
+    };
+    embed_multi(&cover, &files, &stego, &opts, None).unwrap();
+    let r = reveal_to_dir(&stego, &out, 2, None, None).unwrap();
+    assert_eq!(r.output_paths.len(), 2);
+    assert_ne!(r.output_paths[0], r.output_paths[1]);
+    for (input, restored) in files.iter().zip(&r.output_paths) {
+        assert_eq!(
+            std::fs::read(input).unwrap(),
+            std::fs::read(restored).unwrap()
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(out.join("log.txt")).unwrap(),
+        "existing"
+    );
+}
+
+#[test]
+fn container_preserves_existing_file() {
+    let dir = tempdir().unwrap();
+    let p = dir.path();
+    let original = p.join("log.txt");
+    let stego = p.join("out.png");
+    std::fs::write(&original, b"saved").unwrap();
+    wrap_single_file_container_png(None, &original, &stego, None, None).unwrap();
+    std::fs::write(&original, b"existing").unwrap();
+    let restored = unwrap_container_png_to_dir(&stego, p, None, None).unwrap();
+    assert_eq!(std::fs::read(restored).unwrap(), b"saved");
+    assert_eq!(std::fs::read(original).unwrap(), b"existing");
+}
